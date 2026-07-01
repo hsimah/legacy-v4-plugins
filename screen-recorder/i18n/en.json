@@ -70,6 +70,8 @@
     "video": {
       "codec": "Video codec",
       "codec-desc": "h264 is the most common codec",
+      "container": "Container format",
+      "container-desc": "Output file container. MP4 is the most compatible; MKV is more robust to interrupted recordings",
       "color-range": "Color range",
       "color-range-desc": "Limited is recommended for better compatibility",
       "color-range-full": "Full",

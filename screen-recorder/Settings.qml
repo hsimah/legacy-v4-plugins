@@ -45,6 +45,8 @@ ColumnLayout {
 
     property string editVideoCodec: pluginApi?.pluginSettings?.videoCodec || pluginApi?.manifest?.metadata?.defaultSettings?.videoCodec || "h264"
 
+    property string editContainer: pluginApi?.pluginSettings?.container || pluginApi?.manifest?.metadata?.defaultSettings?.container || "mp4"
+
     property string editQuality: pluginApi?.pluginSettings?.quality || pluginApi?.manifest?.metadata?.defaultSettings?.quality || "very_high"
 
     property string editColorRange: pluginApi?.pluginSettings?.colorRange || pluginApi?.manifest?.metadata?.defaultSettings?.colorRange || "limited"
@@ -99,6 +101,7 @@ ColumnLayout {
         pluginApi.pluginSettings.customFrameRate = root.editCustomFrameRate
         pluginApi.pluginSettings.audioCodec = root.editAudioCodec
         pluginApi.pluginSettings.videoCodec = root.editVideoCodec
+        pluginApi.pluginSettings.container = root.editContainer
         pluginApi.pluginSettings.quality = root.editQuality
         pluginApi.pluginSettings.colorRange = root.editColorRange
         pluginApi.pluginSettings.showCursor = root.editShowCursor
@@ -425,6 +428,25 @@ ColumnLayout {
                     }
                 }
             }
+        }
+
+        // Container
+        NComboBox {
+            label: pluginApi.tr("settings.video.container")
+            description: pluginApi.tr("settings.video.container-desc")
+            model: [
+                {
+                    "key": "mp4",
+                    "name": "MP4"
+                },
+                {
+                    "key": "mkv",
+                    "name": "MKV"
+                }
+            ]
+            currentKey: root.editContainer
+            onSelected: key => root.editContainer = key
+            defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.container || "mp4"
         }
 
         // Color Range
