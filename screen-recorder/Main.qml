@@ -92,6 +92,7 @@ Item {
     readonly property string customFrameRate: pluginApi?.pluginSettings?.customFrameRate || "60"
     readonly property string audioCodec: pluginApi?.pluginSettings?.audioCodec || "opus"
     readonly property string videoCodec: pluginApi?.pluginSettings?.videoCodec || "h264"
+    readonly property string container: pluginApi?.pluginSettings?.container || "mp4"
     readonly property string quality: pluginApi?.pluginSettings?.quality || "very_high"
     readonly property string colorRange: pluginApi?.pluginSettings?.colorRange || "limited"
     readonly property bool showCursor: pluginApi?.pluginSettings?.showCursor ?? true
@@ -253,7 +254,7 @@ Item {
 
         // Use Qt's I18n.locale.toString for proper date/time formatting
         var expanded = I18n.locale.toString(now, escaped);
-        return expanded + ".mp4";
+        return expanded + "." + container;
     }
 
     function launchRecorder() {
@@ -294,7 +295,7 @@ Item {
         var actualFrameRate = (frameRate === "custom") ? customFrameRate : frameRate;
         var resolutionFlag = buildResolutionFlag();
         var restoreFlag = restorePortalSession ? "-restore-portal-session yes" : "";
-        var flags = `-w ${source} -f ${actualFrameRate} -k ${videoCodec} ${audioFlags} -q ${quality} -cursor ${showCursor ? "yes" : "no"} -cr ${colorRange} ${resolutionFlag} ${restoreFlag} -o "${outputPath}"`;
+        var flags = `-w ${source} -c ${container} -f ${actualFrameRate} -k ${videoCodec} ${audioFlags} -q ${quality} -cursor ${showCursor ? "yes" : "no"} -cr ${colorRange} ${resolutionFlag} ${restoreFlag} -o "${outputPath}"`;
         var primePrefix = primeRun ? "prime-run " : "";
         var command = `
     _gpuscreenrecorder_flatpak_installed() {
@@ -570,7 +571,7 @@ Item {
             })();
 
         var restoreFlag = restorePortalSession ? "-restore-portal-session yes" : "";
-        var flags = `-w ${source} -c mp4 -f ${actualFrameRate} -k ${videoCodec} ${audioFlags} -q ${quality} -cursor ${showCursor ? "yes" : "no"} -cr ${colorRange} ${resolutionFlag} -r ${actualDuration} -replay-storage ${replayStorage} ${restoreFlag} -o "${videoDir}"`;
+        var flags = `-w ${source} -c ${container} -f ${actualFrameRate} -k ${videoCodec} ${audioFlags} -q ${quality} -cursor ${showCursor ? "yes" : "no"} -cr ${colorRange} ${resolutionFlag} -r ${actualDuration} -replay-storage ${replayStorage} ${restoreFlag} -o "${videoDir}"`;
         var primePrefix = primeRun ? "prime-run " : "";
         var command = `
     _gpuscreenrecorder_flatpak_installed() {
