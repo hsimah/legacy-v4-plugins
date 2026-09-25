@@ -9,7 +9,7 @@ NIconButton {
     property var pluginApi: null
     readonly property var mainInstance: pluginApi?.mainInstance
 
-    enabled: mainInstance?.isAvailable ?? false
+    enabled: Boolean(mainInstance)
     icon: "camera-video"
     tooltipText: mainInstance?.buildTooltip()
     colorFg: mainInstance?.isRecording ? Color.mOnPrimary : (mainInstance?.isReplaying ? Color.mSecondary : Color.mPrimary)

@@ -54,7 +54,7 @@ NIconButton {
         NumberAnimation { duration: Style.animationNormal }
     }
 
-    enabled: mainInstance?.isAvailable ?? false
+    enabled: Boolean(mainInstance)
     icon: "camera-video"
     tooltipText: mainInstance?.buildTooltip()
     tooltipDirection: BarService.getTooltipDirection()
@@ -69,7 +69,7 @@ NIconButton {
     border.width: Style.capsuleBorderWidth
 
     onClicked: {
-        if (!enabled) {
+        if (!mainInstance?.isAvailable && mainInstance?.backendCheckFinished) {
             ToastService.showError(pluginApi.tr("messages.not-installed"), pluginApi.tr("messages.not-installed-desc"))
             return
         }

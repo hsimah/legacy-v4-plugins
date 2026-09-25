@@ -6,12 +6,28 @@ import qs.Commons
 import qs.Widgets
 import qs.Services.UI
 import qs.Services.Compositor
+import "ScreenRecorderUtils.js" as RecorderUtils
 
 ColumnLayout {
     id: root
     spacing: Style.marginL
 
     property var pluginApi: null
+    readonly property var mainInstance: pluginApi?.mainInstance
+    // NPluginSettingsPopup clears its Loader source when it closes, destroying
+    // this component so the one-shot guard resets on every settings reopening.
+    property bool capabilityRefreshRequested: false
+
+    property string editBackend: pluginApi?.pluginSettings?.backend ?? pluginApi?.manifest?.metadata?.defaultSettings?.backend ?? "auto"
+
+    property string editRecordingPreset: RecorderUtils.derivePreset({
+        "videoCodec": pluginApi?.pluginSettings?.videoCodec ?? pluginApi?.manifest?.metadata?.defaultSettings?.videoCodec ?? "h264",
+        "audioCodec": pluginApi?.pluginSettings?.audioCodec ?? pluginApi?.manifest?.metadata?.defaultSettings?.audioCodec ?? "aac",
+        "colorRange": pluginApi?.pluginSettings?.colorRange ?? pluginApi?.manifest?.metadata?.defaultSettings?.colorRange ?? "limited",
+        "frameRateMode": pluginApi?.pluginSettings?.frameRateMode ?? pluginApi?.manifest?.metadata?.defaultSettings?.frameRateMode ?? "cfr",
+        "container": pluginApi?.pluginSettings?.container ?? pluginApi?.manifest?.metadata?.defaultSettings?.container ?? "mp4",
+        "postProcessing": pluginApi?.pluginSettings?.postProcessing ?? pluginApi?.manifest?.metadata?.defaultSettings?.postProcessing ?? "none"
+    })
 
     property bool editHideInactive: pluginApi?.pluginSettings?.hideInactive ?? pluginApi?.manifest?.metadata?.defaultSettings?.hideInactive ?? false
 
@@ -38,14 +54,18 @@ ColumnLayout {
                "60")
             : _rawFrameRate
 
+    property string editFrameRateMode: pluginApi?.pluginSettings?.frameRateMode ?? pluginApi?.manifest?.metadata?.defaultSettings?.frameRateMode ?? "vfr"
+
     property string editAudioCodec: 
         pluginApi?.pluginSettings?.audioCodec || 
         pluginApi?.manifest?.metadata?.defaultSettings?.audioCodec || 
-        "opus"
+        "aac"
 
     property string editVideoCodec: pluginApi?.pluginSettings?.videoCodec || pluginApi?.manifest?.metadata?.defaultSettings?.videoCodec || "h264"
 
     property string editContainer: pluginApi?.pluginSettings?.container || pluginApi?.manifest?.metadata?.defaultSettings?.container || "mp4"
+
+    property string editPostProcessing: pluginApi?.pluginSettings?.postProcessing ?? pluginApi?.manifest?.metadata?.defaultSettings?.postProcessing ?? "none"
 
     property string editQuality: pluginApi?.pluginSettings?.quality || pluginApi?.manifest?.metadata?.defaultSettings?.quality || "very_high"
 
@@ -84,8 +104,72 @@ ColumnLayout {
 
     property string editReplayStorage: pluginApi?.pluginSettings?.replayStorage || pluginApi?.manifest?.metadata?.defaultSettings?.replayStorage || "ram"
 
+    function markCustomPreset() {
+        if (root.editRecordingPreset !== "custom") {
+            root.editRecordingPreset = "custom";
+        }
+    }
 
+    function applyPreset(preset) {
+        root.editRecordingPreset = preset;
+        const values = RecorderUtils.presetValues(preset);
+        if (!values) {
+            return;
+        }
 
+        root.editVideoCodec = values.videoCodec;
+        root.editAudioCodec = values.audioCodec;
+        root.editColorRange = values.colorRange;
+        root.editFrameRateMode = values.frameRateMode;
+        root.editContainer = values.container;
+        root.editPostProcessing = values.postProcessing;
+    }
+
+    function requestCapabilityRefresh() {
+        if (!root.capabilityRefreshRequested && mainInstance) {
+            root.capabilityRefreshRequested = true;
+            mainInstance.refreshBackendCapabilities();
+        }
+    }
+
+    onMainInstanceChanged: requestCapabilityRefresh()
+    Component.onCompleted: requestCapabilityRefresh()
+
+    function codecModel() {
+        if (!mainInstance) {
+            return [];
+        }
+        const options = mainInstance.codecOptionsForBackend(root.editBackend);
+        if (root.editVideoSource === "screen" || root.editVideoSource === "focused-monitor") {
+            return options;
+        }
+        return options.filter(option => !option.key.includes("_hdr"));
+    }
+
+    function backendStatusDescription() {
+        if (!mainInstance) {
+            return pluginApi?.tr("settings.backend.detecting");
+        }
+
+        const status = mainInstance.backendStatus(root.editBackend, root.editVideoCodec);
+        if (status === "detecting") {
+            return pluginApi?.tr("settings.backend.detecting");
+        }
+        if (status === "not-installed") {
+            return pluginApi?.tr("settings.backend.not-installed");
+        }
+        if (status === "probe-failed") {
+            return pluginApi?.tr("settings.backend.probe-failed");
+        }
+        if (status === "unsupported-codec") {
+            return root.editVideoCodec === "h264"
+                ? pluginApi?.tr("settings.backend.h264-unavailable")
+                : pluginApi?.tr("settings.backend.codec-unavailable", { "codec": root.editVideoCodec });
+        }
+
+        const selected = mainInstance.selectBackend(root.editBackend, root.editVideoCodec).backend;
+        return pluginApi?.tr("settings.backend.ready", { "backend": selected === "flatpak" ? "Flatpak" : pluginApi?.tr("settings.backend.native") });
+    }
     function saveSettings() {
         if (!pluginApi || !pluginApi.pluginSettings) {
             Logger.e("ScreenRecorder", "Cannot save: pluginApi or pluginSettings is null");
@@ -97,11 +181,23 @@ ColumnLayout {
         pluginApi.pluginSettings.iconColor = root.editIconColor
         pluginApi.pluginSettings.directory = root.editDirectory
         pluginApi.pluginSettings.filenamePattern = root.editFilenamePattern
+        pluginApi.pluginSettings.backend = root.editBackend
+        root.editRecordingPreset = RecorderUtils.derivePreset({
+            "videoCodec": root.editVideoCodec,
+            "audioCodec": root.editAudioCodec,
+            "colorRange": root.editColorRange,
+            "frameRateMode": root.editFrameRateMode,
+            "container": root.editContainer,
+            "postProcessing": root.editPostProcessing
+        });
+        pluginApi.pluginSettings.recordingPreset = root.editRecordingPreset
         pluginApi.pluginSettings.frameRate = root.editFrameRate
         pluginApi.pluginSettings.customFrameRate = root.editCustomFrameRate
+        pluginApi.pluginSettings.frameRateMode = root.editFrameRateMode
         pluginApi.pluginSettings.audioCodec = root.editAudioCodec
         pluginApi.pluginSettings.videoCodec = root.editVideoCodec
         pluginApi.pluginSettings.container = root.editContainer
+        pluginApi.pluginSettings.postProcessing = root.editPostProcessing
         pluginApi.pluginSettings.quality = root.editQuality
         pluginApi.pluginSettings.colorRange = root.editColorRange
         pluginApi.pluginSettings.showCursor = root.editShowCursor
@@ -132,6 +228,39 @@ ColumnLayout {
         minimumWidth: 200
     }
 
+    NComboBox {
+        label: pluginApi?.tr("settings.preset.label")
+        description: pluginApi?.tr("settings.preset.description")
+        model: [
+            { "key": "share-compatible", "name": pluginApi?.tr("settings.preset.share-compatible") },
+            { "key": "crash-safe", "name": pluginApi?.tr("settings.preset.crash-safe") },
+            { "key": "efficient-archive", "name": pluginApi?.tr("settings.preset.efficient-archive") },
+            { "key": "custom", "name": pluginApi?.tr("settings.preset.custom") }
+        ]
+        currentKey: root.editRecordingPreset
+        onSelected: key => root.applyPreset(key)
+        defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.recordingPreset ?? "share-compatible"
+    }
+
+    NComboBox {
+        label: pluginApi?.tr("settings.backend.label")
+        description: pluginApi?.tr("settings.backend.description")
+        model: [
+            { "key": "auto", "name": pluginApi?.tr("settings.backend.auto") },
+            { "key": "native", "name": pluginApi?.tr("settings.backend.native") },
+            { "key": "flatpak", "name": "Flatpak" }
+        ]
+        currentKey: root.editBackend
+        onSelected: key => root.editBackend = key
+        defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.backend ?? "auto"
+    }
+
+    NLabel {
+        Layout.fillWidth: true
+        label: pluginApi?.tr("settings.backend.status")
+        description: root.backendStatusDescription()
+    }
+
     NTextInputButton {
         label: pluginApi.tr("settings.general.output-folder")
         description: pluginApi.tr("settings.general.output-folder-description")
@@ -145,8 +274,8 @@ ColumnLayout {
 
     // Filename Pattern
     NTextInput {
-        label: pluginApi?.tr("settings.filename-pattern.label") || "Filename pattern"
-        description: pluginApi?.tr("settings.filename-pattern.description") || "Pattern for generated filenames. Supported: yyyy, yy, MM, M, dd, d, HH, H, mm, m, ss, s (e.g., mycool-recording_yyyyMMdd_HHmmss)"
+        label: pluginApi?.tr("settings.filename-pattern.label")
+        description: pluginApi?.tr("settings.filename-pattern.description")
         placeholderText: "recording_yyyyMMdd_HHmmss"
         text: root.editFilenamePattern
         onTextChanged: root.editFilenamePattern = text
@@ -343,6 +472,22 @@ ColumnLayout {
             Layout.fillWidth: true
         }
 
+        NComboBox {
+            label: pluginApi?.tr("settings.video.frame-rate-mode")
+            description: pluginApi?.tr("settings.video.frame-rate-mode-desc")
+            model: [
+                { "key": "cfr", "name": pluginApi?.tr("settings.video.frame-rate-mode-cfr") },
+                { "key": "vfr", "name": pluginApi?.tr("settings.video.frame-rate-mode-vfr") },
+                { "key": "content", "name": pluginApi?.tr("settings.video.frame-rate-mode-content") }
+            ]
+            currentKey: root.editFrameRateMode
+            onSelected: key => {
+                root.editFrameRateMode = key;
+                root.markCustomPreset();
+            }
+            defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.frameRateMode ?? "cfr"
+        }
+
         // Video Quality
         NComboBox {
             label: pluginApi.tr("settings.video.quality")
@@ -374,45 +519,12 @@ ColumnLayout {
         NComboBox {
             label: pluginApi.tr("settings.video.codec")
             description: pluginApi.tr("settings.video.codec-desc")
-            model: {
-                let options = [
-                    {
-                        "key": "h264",
-                        "name": "H264"
-                    },
-                    {
-                        "key": "hevc",
-                        "name": "HEVC"
-                    },
-                    {
-                        "key": "av1",
-                        "name": "AV1"
-                    },
-                    {
-                        "key": "vp8",
-                        "name": "VP8"
-                    },
-                    {
-                        "key": "vp9",
-                        "name": "VP9"
-                    }
-                ];
-                // Only add HDR options if source is 'screen' or 'focused-monitor'
-                if (root.editVideoSource === "screen" || root.editVideoSource === "focused-monitor") {
-                    options.push({
-                        "key": "hevc_hdr",
-                        "name": "HEVC HDR"
-                    });
-                    options.push({
-                        "key": "av1_hdr",
-                        "name": "AV1 HDR"
-                    });
-                }
-                return options;
-            }
+            model: root.codecModel()
+            enabled: model.length > 0
             currentKey: root.editVideoCodec
             onSelected: key => {
                 root.editVideoCodec = key;
+                root.markCustomPreset();
                 // If an HDR codec is selected, change the colorRange to full
                 if (key.includes("_hdr")) {
                     root.editColorRange = "full";
@@ -424,7 +536,11 @@ ColumnLayout {
                 target: root
                 function onEditVideoSourceChanged() {
                     if (root.editVideoSource !== "screen" && root.editVideoSource !== "focused-monitor" && (root.editVideoCodec === "av1_hdr" || root.editVideoCodec === "hevc_hdr")) {
-                        root.editVideoCodec = "h264";
+                        const options = root.codecModel();
+                        if (options.length > 0) {
+                            root.editVideoCodec = options[0].key;
+                            root.markCustomPreset();
+                        }
                     }
                 }
             }
@@ -445,8 +561,30 @@ ColumnLayout {
                 }
             ]
             currentKey: root.editContainer
-            onSelected: key => root.editContainer = key
+            enabled: root.editPostProcessing !== "remux-mp4"
+            onSelected: key => {
+                root.editContainer = key;
+                root.markCustomPreset();
+            }
             defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.container || "mp4"
+        }
+
+        NComboBox {
+            label: pluginApi?.tr("settings.video.post-processing")
+            description: pluginApi?.tr("settings.video.post-processing-desc")
+            model: [
+                { "key": "none", "name": pluginApi?.tr("settings.video.post-processing-none") },
+                { "key": "remux-mp4", "name": pluginApi?.tr("settings.video.post-processing-remux") }
+            ]
+            currentKey: root.editPostProcessing
+            onSelected: key => {
+                root.editPostProcessing = key;
+                if (key === "remux-mp4") {
+                    root.editContainer = "mkv";
+                }
+                root.markCustomPreset();
+            }
+            defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.postProcessing ?? "none"
         }
 
         // Color Range
@@ -464,7 +602,10 @@ ColumnLayout {
                 }
             ]
             currentKey: root.editColorRange
-            onSelected: key => root.editColorRange = key
+            onSelected: key => {
+                root.editColorRange = key;
+                root.markCustomPreset();
+            }
             defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.colorRange || "limited"
         }
 
@@ -555,8 +696,11 @@ ColumnLayout {
                 }
             ]
             currentKey: root.editAudioCodec
-            onSelected: key => root.editAudioCodec = key
-            defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.audioCodec || "opus"
+            onSelected: key => {
+                root.editAudioCodec = key;
+                root.markCustomPreset();
+            }
+            defaultValue: pluginApi?.manifest?.metadata?.defaultSettings?.audioCodec || "aac"
         }
     }
 

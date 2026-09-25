@@ -1,6 +1,11 @@
 {
   "description": "Hardware-accelerated screen recording with customizable video and audio settings",
   "messages": {
+    "codec-probe-failed": "Could not inspect recorder codecs.",
+    "codec-probe-failed-desc": "Codec support is unknown, so recording will be attempted anyway. Reopen settings to retry detection.",
+    "codec-unavailable": "{codec} is not available.",
+    "codec-unavailable-desc": "Choose a codec reported by the selected backend or change the backend setting.",
+    "detecting-backends": "Detecting recorder backends and codecs…",
     "failed-general": "Recorder exited with an error.",
     "failed-gpu": "gpu-screen-recorder exited unexpectedly.",
     "failed-start": "Failed to start recording.",
@@ -15,6 +20,16 @@
     "stopping": "Stopping recording…",
     "open-file": "Open file",
     "monitor-not-found": "Could not detect the monitor under cursor.",
+    "h264-unavailable": "H.264 hardware encoding is unavailable.",
+    "h264-unavailable-desc": "On Fedora with Intel graphics, replace the codec-limited libva-intel-media-driver with RPM Fusion's intel-media-driver, or install and select the Flatpak GPU Screen Recorder backend.",
+    "post-process-failed": "Could not create a shareable MP4.",
+    "post-process-failed-desc": "The original MKV was preserved at {path}.",
+    "post-processing": "Recording saved; creating a shareable MP4…",
+    "post-process-tools-missing": "FFmpeg post-processing is unavailable.",
+    "post-process-tools-missing-desc": "Install both ffmpeg and ffprobe, or disable automatic MKV-to-MP4 remuxing.",
+    "post-process-validation-failed": "ffprobe did not validate the generated MP4.",
+    "preset-degraded": "The selected preset is not fully supported.",
+    "preset-degraded-desc": "The requested codec is unavailable. Recording with {codec} using {backend} instead.",
     "replay-saved": "Replay saved.",
     "replay-started": "Replay buffer started.",
     "replay-stopped": "Replay buffer stopped.",
@@ -26,6 +41,19 @@
   },
   "name": "Screen Recorder",
   "settings": {
+    "backend": {
+      "auto": "Automatic (prefer codec support)",
+      "codec-unavailable": "{codec} is not supported by this backend selection.",
+      "description": "Choose the native executable, Flatpak, or automatically select a backend that supports the video codec",
+      "detecting": "Detecting installed backends and supported codecs…",
+      "h264-unavailable": "H.264 is unavailable. Fedora Intel users should install RPM Fusion's intel-media-driver or use the Flatpak backend.",
+      "label": "Recorder backend",
+      "native": "Native executable",
+      "not-installed": "The selected recorder backend is not installed.",
+      "probe-failed": "Codec detection failed. The installed backend will still be tried; reopen settings to retry detection.",
+      "ready": "{backend} supports the selected codec.",
+      "status": "Backend status"
+    },
     "audio": {
       "audio-sources-both": "System output + microphone input",
       "audio-sources-microphone-input": "Microphone input",
@@ -54,6 +82,14 @@
       "show-cursor-description": "Record mouse cursor in the video",
       "title": "General"
     },
+    "preset": {
+      "crash-safe": "Crash-safe/shareable (MKV → MP4)",
+      "custom": "Custom",
+      "description": "Apply a tested combination of codec, audio, color range, frame-rate mode, container, and post-processing",
+      "efficient-archive": "Efficient archive (AV1/Opus MKV)",
+      "label": "Recording preset",
+      "share-compatible": "Share-compatible (H.264/AAC MP4)"
+    },
     "replay": {
       "enable": "Enable replay buffer",
       "enable-desc": "Keep a rolling buffer of recent screen activity that can be saved on demand",
@@ -69,7 +105,7 @@
     "title": "Screen Recorder Settings",
     "video": {
       "codec": "Video codec",
-      "codec-desc": "h264 is the most common codec",
+      "codec-desc": "Only codecs reported by the selected recorder backend are shown",
       "container": "Container format",
       "container-desc": "Output file container. MP4 is the most compatible; MKV is more robust to interrupted recordings",
       "color-range": "Color range",
@@ -79,6 +115,15 @@
       "frame-rate": "Frame rate",
       "frame-rate-custom": "Custom",
       "frame-rate-desc": "Target frame rate for screen recordings",
+      "frame-rate-mode": "Frame-rate mode",
+      "frame-rate-mode-cfr": "Constant (CFR)",
+      "frame-rate-mode-content": "Match content",
+      "frame-rate-mode-desc": "CFR is best for sharing and editing; VFR and content modes can reduce duplicate frames. Content mode requires X11 or portal capture",
+      "frame-rate-mode-vfr": "Variable (VFR)",
+      "post-processing": "After recording",
+      "post-processing-desc": "Optionally record to crash-safe MKV, then remux without re-encoding to MP4",
+      "post-processing-none": "No post-processing",
+      "post-processing-remux": "Remux MKV to MP4 (lossless)",
       "custom-frame-rate": "Custom frame rate",
       "custom-frame-rate-desc": "Enter a custom frame rate value (FPS)",
       "quality": "Video quality",

@@ -5,6 +5,9 @@ Hardware-accelerated screen recording for Noctalia using [gpu-screen-recorder](h
 ## Features
 
 - Hardware-accelerated screen recording
+- Native and Flatpak backend detection with codec-aware automatic selection
+- Runtime codec discovery from `gpu-screen-recorder --info`
+- Share-compatible, crash-safe/shareable, and efficient-archive presets
 - **Replay buffer** — continuously capture and save the last N seconds on demand
 - Customizable video codecs (H264, HEVC, AV1, VP8, VP9, HDR variants)
 - Audio recording with multiple sources (system output, microphone, both, or none)
@@ -13,12 +16,15 @@ Hardware-accelerated screen recording for Noctalia using [gpu-screen-recorder](h
 - Configurable output directory
 - Optional clipboard copy after recording
 - Optional cursor recording
-- Multiple quality presets
+- Constant, variable, and content-matched frame-rate modes
+- Validated, lossless MKV-to-MP4 remuxing for crash-safe recordings
 
 ## Requirements
 
-- **gpu-screen-recorder** - The screen recording backend
-  - Install via package manager: `gpu-screen-recorder`
+- **gpu-screen-recorder** - The screen recording backend, installed natively or as Flatpak
+  - Native executable: install `gpu-screen-recorder` with your package manager
+  - Flatpak: `flatpak install flathub com.dec05eba.gpu_screen_recorder`
+- **ffmpeg** and **ffprobe** - Required only for automatic MKV-to-MP4 remuxing
 - **xdg-desktop-portal** and a compositor portal backend (wlr/hyprland/gnome etc)
 
 ## Installation
@@ -41,16 +47,25 @@ Hardware-accelerated screen recording for Noctalia using [gpu-screen-recorder](h
 
 Configure the plugin through the settings panel:
 
+- **Recording Preset**:
+  - **Share-compatible** records H.264/AAC with limited color range and constant frame rate directly to MP4.
+  - **Crash-safe/shareable** records H.264/AAC to MKV, then losslessly remuxes to MP4 with fast-start metadata. The MKV is removed only after `ffprobe` validates the MP4; it is preserved if any post-processing step fails.
+  - **Efficient archive** records AV1/Opus to MKV.
+  - **Custom** retains manual codec, container, frame-rate-mode, and post-processing choices.
+  - If a named preset requests an unavailable video codec, the plugin warns and uses a codec reported by the selected backend so recording can still start.
+- **Recorder Backend**: Automatic (prefers the installed backend supporting the selected codec), native executable, or Flatpak
 - **Output Folder**: Where recordings will be saved (defaults to `~/Videos`)
 - **Filename Pattern**: Pattern for generated filenames. Supports standard Qt date format tokens (e.g., `yyyy`, `MM`, `dd` etc.) and `unix` for Unix timestamp.
 - **Video Source**: Choose between Portal (recommended) or Screen
-- **Frame Rate**: Target FPS (30, 60, 100, 120, 144, 165, 240)
+- **Frame Rate**: Target FPS (30, 60, 120, or a custom value)
+- **Frame-rate Mode**: Constant (CFR), variable (VFR), or content-matched
 - **Video Quality**: Medium, High, Very High, or Ultra
 - **Video Codec**: H264, HEVC, AV1, VP8, VP9 (+ HDR variants for screen source)
 - **Color Range**: Limited (recommended) or Full
 - **Resolution**: Output resolution limit (1920x1080, 1920x1200, 2560x1440, 3840x2160, 1280x720, or Original)
 - **Audio Source**: None, System Output, Microphone, or Both
 - **Audio Codec**: Opus (recommended) or AAC
+- **After Recording**: Optionally remux an MKV recording to MP4 without re-encoding
 - **Show Cursor**: Include mouse cursor in recording
 - **Copy to Clipboard**: Automatically copy file after recording
 
@@ -86,6 +101,10 @@ qs -c noctalia-shell ipc call plugin:screen-recorder stopReplay
 # Toggle replay buffer on/off
 qs -c noctalia-shell ipc call plugin:screen-recorder toggleReplay
 ```
+
+## Codec Detection
+
+The plugin queries each installed backend with `gpu-screen-recorder --info` and lists the codecs reported by successful probes. Automatic mode prefers the native executable when it supports the selected codec, then tries the Flatpak backend. Opening the settings page while capture is idle retries detection. If a probe fails, the codec selector offers all known codecs and the installed backend is still allowed to try them so its normal error output can report any genuine codec failure. A successfully probed backend still rejects unsupported custom codec selections before launch; named presets instead fall back to a reported codec and warn once for that degradation per shell session.
 
 ## Video Codecs
 
@@ -132,6 +151,21 @@ Try changing the video source from "Portal" to "Screen" in settings.
 - Check if the output directory exists and is writable
 - Ensure gpu-screen-recorder has necessary permissions
 - Check Noctalia logs for detailed error messages
+
+### H.264 is unavailable on Fedora with Intel graphics
+
+Fedora's codec-limited `libva-intel-media-driver` may omit hardware H.264 encoding. Replace it with RPM Fusion's `intel-media-driver`, or install the Flatpak GPU Screen Recorder backend and select **Automatic** or **Flatpak**. Confirm the result by checking the `section=video_codecs` output from the applicable backend:
+
+```bash
+gpu-screen-recorder --info
+flatpak run --command=gpu-screen-recorder com.dec05eba.gpu_screen_recorder --info
+```
+
+Upgrading Noctalia alone does not add codecs; codec availability comes from GPU Screen Recorder and the host/Flatpak graphics driver stack.
+
+### Automatic remux fails
+
+Install both `ffmpeg` and `ffprobe`. The original MKV is retained on every remux or validation failure, and an existing MP4 is never overwritten.
 
 ## License
 

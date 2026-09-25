@@ -5,6 +5,7 @@ import qs.Commons
 import qs.Services.UI
 import qs.Services.System
 import qs.Services.Compositor
+import "ScreenRecorderUtils.js" as RecorderUtils
 
 Item {
     id: root
@@ -15,40 +16,107 @@ Item {
     property bool isPending: false
     property bool hasActiveRecording: false
     property string outputPath: ""
-    property bool isAvailable: false
+    readonly property bool isAvailable: nativeInstalled || flatpakInstalled
     property string detectedMonitor: ""
     property bool usePrimeRun: false
+
+    // Backend capability state
+    property bool backendCheckFinished: false
+    property bool nativeInstalled: false
+    property bool nativeProbeFinished: false
+    property bool nativeProbeSucceeded: false
+    property var nativeCodecs: []
+    property bool flatpakInstalled: false
+    property bool flatpakProbeFinished: false
+    property bool flatpakProbeSucceeded: false
+    property var flatpakCodecs: []
+    property bool ffmpegAvailable: false
+    property bool ffprobeAvailable: false
+    property string activeRecordingBackend: ""
+    property string activeReplayBackend: ""
+    property string activeRecordingCodec: ""
+    property string activeReplayCodec: ""
+    property bool activeRecordingNeedsRemux: false
+    property bool activeReplayNeedsRemux: false
+    property bool recordingStopRequested: false
+    property var remuxQueue: []
+    property var currentRemuxJob: null
+    property int currentRemuxExitCode: -1
+    property var warnedPresetDegradations: ({})
 
     // Replay state
     property bool isReplaying: false
     property bool isReplayPending: false
 
-    // Single reusable Process object
+    // Discover installed backends and post-processing tools without interpolating settings.
     Process {
-        id: checker
+        id: backendChecker
         running: true
-        command: ["sh", "-c", "command -v gpu-screen-recorder >/dev/null 2>&1 || (command -v flatpak >/dev/null 2>&1 && flatpak list --app | grep -q 'com.dec05eba.gpu_screen_recorder')"]
-
-        onExited: function (exitCode) {
-            isAvailable = (exitCode === 0);
-            running = false;
-        }
-
+        command: ["sh", "-c", "command -v gpu-screen-recorder >/dev/null 2>&1 && echo native; command -v flatpak >/dev/null 2>&1 && flatpak info com.dec05eba.gpu_screen_recorder >/dev/null 2>&1 && echo flatpak; command -v ffmpeg >/dev/null 2>&1 && echo ffmpeg; command -v ffprobe >/dev/null 2>&1 && echo ffprobe; true"]
         stdout: StdioCollector {}
         stderr: StdioCollector {}
+
+        onExited: function (exitCode) {
+            running = false;
+            const tools = String(backendChecker.stdout.text || "").trim().split("\n");
+            nativeInstalled = tools.indexOf("native") !== -1;
+            flatpakInstalled = tools.indexOf("flatpak") !== -1;
+            ffmpegAvailable = tools.indexOf("ffmpeg") !== -1;
+            ffprobeAvailable = tools.indexOf("ffprobe") !== -1;
+            backendCheckFinished = true;
+
+            if (nativeInstalled) {
+                nativeInfoProcess.running = true;
+            } else {
+                nativeProbeFinished = true;
+            }
+            if (flatpakInstalled) {
+                flatpakInfoProcess.running = true;
+            } else {
+                flatpakProbeFinished = true;
+            }
+        }
+    }
+
+    Process {
+        id: nativeInfoProcess
+        command: ["gpu-screen-recorder", "--info"]
+        stdout: StdioCollector {}
+        stderr: StdioCollector {}
+        onExited: function (exitCode) {
+            nativeCodecs = RecorderUtils.parseSupportedCodecs(
+                String(nativeInfoProcess.stdout.text || "") + "\n" + String(nativeInfoProcess.stderr.text || "")
+            );
+            nativeProbeSucceeded = exitCode === 0;
+            nativeProbeFinished = true;
+            Logger.i("ScreenRecorder", "Native codecs: " + (nativeCodecs.join(", ") || "none"));
+        }
+    }
+
+    Process {
+        id: flatpakInfoProcess
+        command: ["flatpak", "run", "--command=gpu-screen-recorder", RecorderUtils.flatpakAppId, "--info"]
+        stdout: StdioCollector {}
+        stderr: StdioCollector {}
+        onExited: function (exitCode) {
+            flatpakCodecs = RecorderUtils.parseSupportedCodecs(
+                String(flatpakInfoProcess.stdout.text || "") + "\n" + String(flatpakInfoProcess.stderr.text || "")
+            );
+            flatpakProbeSucceeded = exitCode === 0;
+            flatpakProbeFinished = true;
+            Logger.i("ScreenRecorder", "Flatpak codecs: " + (flatpakCodecs.join(", ") || "none"));
+        }
     }
 
     IpcHandler {
         target: "plugin:screen-recorder"
 
         function toggle() {
-            if (root.isAvailable) {
-                root.toggleRecording();
-            }
+            root.toggleRecording();
         }
 
         function start() {
-            if (root.isAvailable && !root.isRecording && !root.isPending) {
+            if (!root.isRecording && !root.isPending) {
                 root.startRecording();
             }
         }
@@ -60,13 +128,11 @@ Item {
         }
 
         function toggleReplay() {
-            if (root.isAvailable) {
-                root.toggleReplay();
-            }
+            root.toggleReplay();
         }
 
         function startReplay() {
-            if (root.isAvailable && !root.isReplaying && !root.isReplayPending) {
+            if (!root.isReplaying && !root.isReplayPending) {
                 root.startReplay();
             }
         }
@@ -85,60 +151,219 @@ Item {
     }
 
     // Settings shortcuts
-    readonly property bool hideInactive: pluginApi?.pluginSettings?.hideInactive ?? false
-    readonly property string directory: pluginApi?.pluginSettings?.directory || ""
-    readonly property string filenamePattern: pluginApi?.pluginSettings?.filenamePattern || "recording_yyyyMMdd_HHmmss"
-    readonly property string frameRate: pluginApi?.pluginSettings?.frameRate || "60"
-    readonly property string customFrameRate: pluginApi?.pluginSettings?.customFrameRate || "60"
-    readonly property string audioCodec: pluginApi?.pluginSettings?.audioCodec || "opus"
-    readonly property string videoCodec: pluginApi?.pluginSettings?.videoCodec || "h264"
-    readonly property string container: pluginApi?.pluginSettings?.container || "mp4"
-    readonly property string quality: pluginApi?.pluginSettings?.quality || "very_high"
-    readonly property string colorRange: pluginApi?.pluginSettings?.colorRange || "limited"
-    readonly property bool showCursor: pluginApi?.pluginSettings?.showCursor ?? true
-    readonly property bool copyToClipboard: pluginApi?.pluginSettings?.copyToClipboard ?? false
-    readonly property string audioSource: pluginApi?.pluginSettings?.audioSource || "default_output"
-    readonly property string videoSource: pluginApi?.pluginSettings?.videoSource || "portal"
-    readonly property string resolution: pluginApi?.pluginSettings?.resolution || "original"
-    readonly property bool restorePortalSession: pluginApi?.pluginSettings?.restorePortalSession ?? false
+    readonly property var cfg: pluginApi?.pluginSettings || ({})
+    readonly property var defaults: pluginApi?.manifest?.metadata?.defaultSettings || ({})
+    readonly property bool hideInactive: cfg.hideInactive ?? defaults.hideInactive ?? false
+    readonly property string directory: cfg.directory ?? defaults.directory ?? ""
+    readonly property string filenamePattern: cfg.filenamePattern ?? defaults.filenamePattern ?? "recording_yyyyMMdd_HHmmss"
+    readonly property string frameRate: cfg.frameRate ?? defaults.frameRate ?? "60"
+    readonly property string customFrameRate: cfg.customFrameRate ?? defaults.customFrameRate ?? "60"
+    readonly property string frameRateMode: cfg.frameRateMode ?? defaults.frameRateMode ?? "vfr"
+    readonly property string audioCodec: cfg.audioCodec ?? defaults.audioCodec ?? "aac"
+    readonly property string videoCodec: cfg.videoCodec ?? defaults.videoCodec ?? "h264"
+    readonly property string container: cfg.container ?? defaults.container ?? "mp4"
+    readonly property string backend: cfg.backend ?? defaults.backend ?? "auto"
+    readonly property string postProcessing: cfg.postProcessing ?? defaults.postProcessing ?? "none"
+    readonly property string quality: cfg.quality ?? defaults.quality ?? "very_high"
+    readonly property string colorRange: cfg.colorRange ?? defaults.colorRange ?? "limited"
+    readonly property bool showCursor: cfg.showCursor ?? defaults.showCursor ?? true
+    readonly property bool copyToClipboard: cfg.copyToClipboard ?? defaults.copyToClipboard ?? false
+    readonly property string audioSource: cfg.audioSource ?? defaults.audioSource ?? "default_output"
+    readonly property string videoSource: cfg.videoSource ?? defaults.videoSource ?? "portal"
+    readonly property string resolution: cfg.resolution ?? defaults.resolution ?? "original"
+    readonly property bool restorePortalSession: cfg.restorePortalSession ?? defaults.restorePortalSession ?? false
 
     // Replay settings shortcuts
-    readonly property bool replayEnabled: pluginApi?.pluginSettings?.replayEnabled ?? false
-    readonly property string replayDuration: pluginApi?.pluginSettings?.replayDuration || "30"
-    readonly property string customReplayDuration: pluginApi?.pluginSettings?.customReplayDuration || "30"
-    readonly property string replayStorage: pluginApi?.pluginSettings?.replayStorage || "ram"
+    readonly property bool replayEnabled: cfg.replayEnabled ?? defaults.replayEnabled ?? false
+    readonly property string replayDuration: cfg.replayDuration ?? defaults.replayDuration ?? "30"
+    readonly property string customReplayDuration: cfg.customReplayDuration ?? defaults.customReplayDuration ?? "30"
+    readonly property string replayStorage: cfg.replayStorage ?? defaults.replayStorage ?? "ram"
 
     readonly property var codecResolutionLimits: ({
             "h264": "4096x4096"
         })
 
-    function buildResolutionFlag() {
+    function effectiveResolution(codec) {
         if (resolution !== "original") {
-            return `-s ${resolution}`;
+            return resolution;
         }
 
-        var maxResolution = codecResolutionLimits[videoCodec];
-        return maxResolution ? `-s ${maxResolution}` : "";
+        var maxResolution = codecResolutionLimits[codec];
+        return maxResolution || "original";
+    }
+
+    function probeState(installed, finished, succeeded) {
+        if (!installed || !finished) {
+            return "pending";
+        }
+        return succeeded ? "succeeded" : "failed";
+    }
+
+    function backendInfo(backendName) {
+        if (backendName === "flatpak") {
+            return {
+                "installed": flatpakInstalled,
+                "probeState": probeState(flatpakInstalled, flatpakProbeFinished, flatpakProbeSucceeded),
+                "codecs": flatpakCodecs
+            };
+        }
+        return {
+            "installed": nativeInstalled,
+            "probeState": probeState(nativeInstalled, nativeProbeFinished, nativeProbeSucceeded),
+            "codecs": nativeCodecs
+        };
+    }
+
+    function refreshBackendCapabilities() {
+        if (isRecording || isPending || isReplaying || isReplayPending
+                || backendChecker.running || nativeInfoProcess.running || flatpakInfoProcess.running) {
+            return;
+        }
+
+        backendCheckFinished = false;
+        nativeProbeFinished = false;
+        nativeProbeSucceeded = false;
+        nativeCodecs = [];
+        flatpakProbeFinished = false;
+        flatpakProbeSucceeded = false;
+        flatpakCodecs = [];
+        warnedPresetDegradations = ({});
+        backendChecker.exec({ "command": backendChecker.command });
+    }
+
+    function selectBackend(preference, codec) {
+        return RecorderUtils.selectBackend(
+            preference,
+            codec,
+            backendInfo("native"),
+            backendInfo("flatpak")
+        );
+    }
+
+    function codecOptionsForBackend(preference) {
+        const codecs = RecorderUtils.codecsForBackend(
+            preference,
+            backendInfo("native"),
+            backendInfo("flatpak")
+        );
+        return codecs.map(codec => ({
+            "key": codec,
+            "name": codec.replace("h264", "H.264")
+                         .replace("hevc", "HEVC")
+                         .replace("av1", "AV1")
+                         .replace("vp8", "VP8")
+                         .replace("vp9", "VP9")
+                         .replace("_hdr", " HDR")
+                         .replace("_10bit", " 10-bit")
+        }));
+    }
+
+    function backendStatus(preference, codec) {
+        if (!backendCheckFinished) {
+            return "detecting";
+        }
+        const result = selectBackend(preference, codec);
+        if (result.error === "probe-pending") {
+            return "detecting";
+        }
+        return result.error || result.warning || "ready";
+    }
+
+    function showBackendError(error, codec) {
+        if (error === "not-installed") {
+            ToastService.showError(
+                pluginApi?.tr(backend === "auto" ? "messages.not-installed" : "settings.backend.status"),
+                pluginApi?.tr(backend === "auto" ? "messages.not-installed-desc" : "settings.backend.not-installed")
+            );
+        } else if (error === "probe-pending") {
+            ToastService.showNotice(pluginApi?.tr("messages.detecting-backends"));
+        } else if (codec === "h264") {
+            ToastService.showError(pluginApi?.tr("messages.h264-unavailable"), pluginApi?.tr("messages.h264-unavailable-desc"));
+        } else {
+            ToastService.showError(
+                pluginApi?.tr("messages.codec-unavailable", { "codec": codec }),
+                pluginApi?.tr("messages.codec-unavailable-desc")
+            );
+        }
+    }
+
+    function effectivePreset() {
+        return RecorderUtils.derivePreset({
+            "videoCodec": videoCodec,
+            "audioCodec": audioCodec,
+            "colorRange": colorRange,
+            "frameRateMode": frameRateMode,
+            "container": container,
+            "postProcessing": postProcessing
+        });
+    }
+
+    function resolveBackendAndCodec(codec) {
+        const result = selectBackend(backend, codec);
+        if (result.backend) {
+            if (result.warning === "probe-failed") {
+                ToastService.showWarning(
+                    pluginApi?.tr("messages.codec-probe-failed"),
+                    pluginApi?.tr("messages.codec-probe-failed-desc")
+                );
+            }
+            return { "backend": result.backend, "codec": codec };
+        }
+
+        if (result.error === "unsupported-codec" && effectivePreset() !== "custom") {
+            const fallback = RecorderUtils.fallbackSelection(
+                backend,
+                backendInfo("native"),
+                backendInfo("flatpak"),
+                videoSource === "screen" || videoSource === "focused-monitor"
+            );
+            if (fallback.backend) {
+                if (RecorderUtils.markPresetDegradationWarning(
+                        warnedPresetDegradations, fallback.backend, codec, fallback.codec)) {
+                    ToastService.showWarning(
+                        pluginApi?.tr("messages.preset-degraded"),
+                        pluginApi?.tr("messages.preset-degraded-desc", {
+                            "codec": fallback.codec,
+                            "backend": fallback.backend === "flatpak" ? "Flatpak" : pluginApi?.tr("settings.backend.native")
+                        })
+                    );
+                }
+                return fallback;
+            }
+        }
+
+        showBackendError(result.error, codec);
+        return { "backend": "", "codec": "" };
     }
 
     function buildTooltip() {
+        if (!backendCheckFinished) {
+            return pluginApi?.tr("messages.detecting-backends");
+        }
         if (!isAvailable) {
-            return pluginApi.tr("messages.not-installed");
+            return pluginApi?.tr("messages.not-installed");
         }
 
         if (isPending) {
-            pluginApi.tr("messages.started");
+            return pluginApi?.tr("messages.started");
         }
 
         if (isRecording) {
-            return pluginApi.tr("messages.stop-recording");
+            return pluginApi?.tr("messages.stop-recording");
         }
 
         if (isReplaying) {
-            return pluginApi.tr("messages.replay-active");
+            return pluginApi?.tr("messages.replay-active");
         }
 
-        return pluginApi.tr("messages.start-recording");
+        const backendResult = selectBackend(backend, videoCodec);
+        if (!backendResult.backend && backendResult.error === "not-installed") {
+            return pluginApi?.tr("settings.backend.not-installed");
+        }
+        if (!backendResult.backend && backendResult.error === "unsupported-codec") {
+            return pluginApi?.tr("messages.codec-unavailable", { "codec": videoCodec });
+        }
+        return pluginApi?.tr("messages.start-recording");
     }
 
     // Start or Stop recording
@@ -160,22 +385,44 @@ Item {
             return;
         }
         // Convert path to file:// URI format for copying as file reference
-        const fileUri = "file://" + filePath.replace(/ /g, "%20").replace(/'/g, "%27").replace(/"/g, "%22");
-        const escapedUri = fileUri.replace(/'/g, "'\\''");
-        const command = "printf '%s' '" + escapedUri + "' | wl-copy --type text/uri-list";
+        const fileUri = RecorderUtils.fileUri(filePath);
         copyToClipboardProcess.exec({
-            "command": ["sh", "-c", command]
+            "command": ["wl-copy", "--type", "text/uri-list", fileUri]
         });
     }
 
     // Start screen recording
     function startRecording() {
+        if (!backendCheckFinished) {
+            ToastService.showNotice(pluginApi?.tr("messages.detecting-backends"));
+            return;
+        }
         if (!isAvailable) {
+            ToastService.showError(pluginApi?.tr("messages.not-installed"), pluginApi?.tr("messages.not-installed-desc"));
             return;
         }
         if (isRecording || isPending) {
             return;
         }
+
+        if (backendStatus(backend, videoCodec) === "detecting") {
+            ToastService.showNotice(pluginApi?.tr("messages.detecting-backends"));
+            return;
+        }
+
+        const selection = resolveBackendAndCodec(videoCodec);
+        if (!selection.backend) {
+            return;
+        }
+        if (postProcessing === "remux-mp4" && (!ffmpegAvailable || !ffprobeAvailable)) {
+            ToastService.showError(pluginApi?.tr("messages.post-process-tools-missing"), pluginApi?.tr("messages.post-process-tools-missing-desc"));
+            return;
+        }
+
+        activeRecordingBackend = selection.backend;
+        activeRecordingCodec = selection.codec;
+        activeRecordingNeedsRemux = postProcessing === "remux-mp4";
+        recordingStopRequested = false;
         isPending = true;
         hasActiveRecording = false;
 
@@ -190,7 +437,7 @@ Item {
         });
     }
 
-    function expandFilenamePattern(pattern) {
+    function expandFilenamePattern(pattern, outputContainer) {
         var now = new Date();
 
         // Known Qt date/time format tokens sorted by length (longest first to match greedily)
@@ -254,7 +501,7 @@ Item {
 
         // Use Qt's I18n.locale.toString for proper date/time formatting
         var expanded = I18n.locale.toString(now, escaped);
-        return expanded + "." + container;
+        return expanded + "." + outputContainer;
     }
 
     function launchRecorder() {
@@ -271,8 +518,12 @@ Item {
     }
 
     function launchRecorderWithSource(source, primeRun) {
+        const recordingContainer = RecorderUtils.recordingContainer(
+            container,
+            activeRecordingNeedsRemux ? "remux-mp4" : "none"
+        );
         var pattern = filenamePattern || "recording_yyyyMMdd_HHmmss";
-        var filename = expandFilenamePattern(pattern);
+        var filename = expandFilenamePattern(pattern, recordingContainer);
         var videoDir = Settings.preprocessPath(directory);
         if (!videoDir) {
             videoDir = Quickshell.env("HOME") + "/Videos";
@@ -282,36 +533,29 @@ Item {
         }
         outputPath = videoDir + filename;
 
-        const audioFlags = (() => {
-                if (audioSource === "none") {
-                    return "";
-                }
-                if (audioSource === "both") {
-                    return `-ac ${audioCodec} -a "default_output|default_input"`;
-                }
-                return `-ac ${audioCodec} -a ${audioSource}`;
-            })();
-
         var actualFrameRate = (frameRate === "custom") ? customFrameRate : frameRate;
-        var resolutionFlag = buildResolutionFlag();
-        var restoreFlag = restorePortalSession ? "-restore-portal-session yes" : "";
-        var flags = `-w ${source} -c ${container} -f ${actualFrameRate} -k ${videoCodec} ${audioFlags} -q ${quality} -cursor ${showCursor ? "yes" : "no"} -cr ${colorRange} ${resolutionFlag} ${restoreFlag} -o "${outputPath}"`;
-        var primePrefix = primeRun ? "prime-run " : "";
-        var command = `
-    _gpuscreenrecorder_flatpak_installed() {
-    flatpak list --app | grep -q "com.dec05eba.gpu_screen_recorder"
-    }
-    if command -v gpu-screen-recorder >/dev/null 2>&1; then
-    ${primePrefix}gpu-screen-recorder ${flags}
-    elif command -v flatpak >/dev/null 2>&1 && _gpuscreenrecorder_flatpak_installed; then
-    ${primePrefix}flatpak run --command=gpu-screen-recorder --file-forwarding com.dec05eba.gpu_screen_recorder ${flags}
-    else
-    echo "GPU_SCREEN_RECORDER_NOT_INSTALLED"
-    fi`;
+        var command = RecorderUtils.buildRecorderCommand({
+            "backend": activeRecordingBackend,
+            "primeRun": primeRun,
+            "source": source,
+            "container": container,
+            "postProcessing": activeRecordingNeedsRemux ? "remux-mp4" : "none",
+            "frameRate": actualFrameRate,
+            "frameRateMode": frameRateMode,
+            "videoCodec": activeRecordingCodec,
+            "audioCodec": audioCodec,
+            "audioSource": audioSource,
+            "quality": quality,
+            "showCursor": showCursor,
+            "colorRange": colorRange,
+            "resolution": effectiveResolution(activeRecordingCodec),
+            "restorePortalSession": restorePortalSession,
+            "output": outputPath
+        });
 
         // Use Process to monitor it and read stderr
         recorderProcess.exec({
-            "command": ["sh", "-c", command]
+            "command": command
         });
 
         // Start monitoring - if process ends quickly, it was likely cancelled
@@ -326,14 +570,15 @@ Item {
 
         ToastService.showNotice(pluginApi.tr("messages.stopping"), outputPath, "video");
 
-        Quickshell.execDetached(["sh", "-c", "pkill -SIGINT -f '^(/nix/store/.*-gpu-screen-recorder|gpu-screen-recorder)' || pkill -SIGINT -f '^com.dec05eba.gpu_screen_recorder'"]);
+        if (recorderProcess.running) {
+            recordingStopRequested = true;
+            recorderProcess.signal(2);
+        }
 
         isRecording = false;
         isPending = false;
         pendingTimer.running = false;
         monitorTimer.running = false;
-        hasActiveRecording = false;
-
         // Just in case, force kill after 3 seconds
         killTimer.running = true;
     }
@@ -353,6 +598,44 @@ Item {
         return combined.includes("canceled by") || combined.includes("cancelled by") || combined.includes("canceled by user") || combined.includes("cancelled by user") || combined.includes("canceled by the user") || combined.includes("cancelled by the user");
     }
 
+    function notifySaved(path, replay) {
+        outputPath = path;
+        ToastService.showNotice(
+            pluginApi?.tr(replay ? "messages.replay-saved" : "messages.saved"),
+            path,
+            "video",
+            3000,
+            pluginApi?.tr("messages.open-file"),
+            () => openFile(path)
+        );
+        if (copyToClipboard) {
+            copyFileToClipboard(path);
+        }
+    }
+
+    function handleSuccessfulOutput(path, needsRemux, replay) {
+        if (needsRemux) {
+            enqueueRemux(path, replay);
+        } else {
+            notifySaved(path, replay);
+        }
+    }
+
+    function showRecorderFailure(titleKey, filteredError, codec) {
+        const errorText = String(filteredError || "");
+        if (codec === "h264" && errorText.toLowerCase().includes("not supported")) {
+            ToastService.showError(pluginApi?.tr("messages.h264-unavailable"), pluginApi?.tr("messages.h264-unavailable-desc"));
+            return;
+        }
+        ToastService.showError(
+            pluginApi?.tr(titleKey),
+            errorText ? truncateForToast(errorText) : pluginApi?.tr("messages.failed-general")
+        );
+        if (errorText) {
+            Logger.e("ScreenRecorder", errorText);
+        }
+    }
+
     // Process to run and monitor gpu-screen-recorder
     Process {
         id: recorderProcess
@@ -362,60 +645,49 @@ Item {
             const stdout = String(recorderProcess.stdout.text || "").trim();
             const stderr = String(recorderProcess.stderr.text || "").trim();
             const wasCancelled = isCancelledByUser(stdout, stderr);
+            const wasPending = isPending && !hasActiveRecording;
+            const wasActive = hasActiveRecording || recordingStopRequested;
 
-            if (isPending) {
+            isPending = false;
+            isRecording = false;
+            pendingTimer.running = false;
+            monitorTimer.running = false;
+            killTimer.running = false;
+            hasActiveRecording = false;
+            recordingStopRequested = false;
+
+            if (wasPending) {
                 // Process ended while we were pending - likely cancelled or error
-                isPending = false;
-                pendingTimer.running = false;
-
-                // Check if gpu-screen-recorder is not installed
-                if (stdout === "GPU_SCREEN_RECORDER_NOT_INSTALLED") {
-                    ToastService.showError(pluginApi.tr("messages.not-installed"), pluginApi.tr("messages.not-installed-desc"));
-                    return;
-                }
-
                 // If it failed to start, show a clear error toast with stderr
                 // But don't show error if user intentionally cancelled via portal
                 if (exitCode !== 0) {
                     const filteredError = filterStderr(stderr);
                     if (filteredError.length > 0 && !wasCancelled) {
-                        ToastService.showError(pluginApi.tr("messages.failed-start"), truncateForToast(filteredError));
-                        Logger.e("ScreenRecorder", filteredError);
+                        showRecorderFailure("messages.failed-start", filteredError, activeRecordingCodec);
+                    } else if (!wasCancelled) {
+                        showRecorderFailure("messages.failed-start", "", activeRecordingCodec);
                     }
                 }
-            } else if (isRecording || hasActiveRecording) {
+            } else if (wasActive) {
                 // Process ended normally while recording
-                isRecording = false;
-                monitorTimer.running = false;
                 if (exitCode === 0) {
-                    // ToastService.showNotice(pluginApi.tr("messages.saved"), outputPath, "video")
-                    ToastService.showNotice(pluginApi.tr("messages.saved"), outputPath, "video", 3000, pluginApi.tr("messages.open-file"), () => openFile(outputPath));
-
-                    if (copyToClipboard) {
-                        copyFileToClipboard(outputPath);
-                    }
+                    handleSuccessfulOutput(outputPath, activeRecordingNeedsRemux, false);
                 } else {
                     // Don't show error if user intentionally cancelled
                     const filteredError = filterStderr(stderr);
                     if (!wasCancelled) {
                         if (filteredError.length > 0) {
-                            ToastService.showError(pluginApi.tr("messages.failed-start"), truncateForToast(filteredError));
-                            Logger.e("ScreenRecorder", filteredError);
+                            showRecorderFailure("messages.failed-start", filteredError, activeRecordingCodec);
                         } else if (exitCode !== 0) {
-                            ToastService.showError(pluginApi.tr("messages.failed-start"), pluginApi.tr("messages.failed-general"));
+                            showRecorderFailure("messages.failed-start", "", activeRecordingCodec);
                         }
                     }
                 }
-                hasActiveRecording = false;
-            } else if (!isPending && exitCode === 0 && outputPath) {
-                // Fallback: if process exited successfully with an outputPath, handle it
-                // ToastService.showNotice(pluginApi.tr("messages.saved"), outputPath, "video")
-                ToastService.showNotice(pluginApi.tr("messages.saved"), outputPath, "video", 3000, pluginApi.tr("messages.open-file"), () => openFile(outputPath));
-
-                if (copyToClipboard) {
-                    copyFileToClipboard(outputPath);
-                }
             }
+
+            activeRecordingBackend = "";
+            activeRecordingCodec = "";
+            activeRecordingNeedsRemux = false;
         }
     }
 
@@ -423,12 +695,15 @@ Item {
     Process {
         id: portalCheckProcess
         onExited: function (exitCode, exitStatus) {
-            if (exitCode === 0) {
+            if (exitCode === 0 && isPending) {
                 // Portals available, proceed to launch
                 launchRecorder();
-            } else {
+            } else if (isPending) {
                 isPending = false;
                 hasActiveRecording = false;
+                activeRecordingBackend = "";
+                activeRecordingCodec = "";
+                activeRecordingNeedsRemux = false;
                 ToastService.showError(pluginApi.tr("messages.no-portals"), pluginApi.tr("messages.no-portals-desc"));
             }
         }
@@ -440,11 +715,17 @@ Item {
         stdout: StdioCollector {}
         stderr: StdioCollector {}
         onExited: function (exitCode, exitStatus) {
+            if (!isPending) {
+                return;
+            }
             const output = String(monitorDetectProcess.stdout.text || "").trim();
 
             if (exitCode !== 0 || output === "MONITOR_NOT_FOUND" || !output) {
                 isPending = false;
                 hasActiveRecording = false;
+                activeRecordingBackend = "";
+                activeRecordingCodec = "";
+                activeRecordingNeedsRemux = false;
                 ToastService.showError(pluginApi.tr("messages.failed-start"), pluginApi.tr("messages.monitor-not-found"));
                 return;
             }
@@ -470,6 +751,126 @@ Item {
                 Logger.e("ScreenRecorder", "Failed to copy file to clipboard, exit code:", exitCode);
             }
         }
+    }
+
+    // Remux jobs are serialized so rapid replay saves cannot reuse a Process.
+    function enqueueRemux(sourcePath, replay) {
+        ToastService.showNotice(pluginApi?.tr("messages.post-processing"), sourcePath, "video");
+        const jobs = remuxQueue.slice();
+        jobs.push({
+            "sourcePath": sourcePath,
+            "outputPath": RecorderUtils.replaceExtension(sourcePath, "mp4"),
+            "replay": replay
+        });
+        remuxQueue = jobs;
+        startNextRemux();
+    }
+
+    function startNextRemux() {
+        if (currentRemuxJob || remuxQueue.length === 0) {
+            return;
+        }
+
+        currentRemuxJob = remuxQueue[0];
+        remuxQueue = remuxQueue.slice(1);
+        currentRemuxExitCode = -1;
+
+        if (!ffmpegAvailable || !ffprobeAvailable) {
+            failCurrentRemux(pluginApi?.tr("messages.post-process-tools-missing-desc"));
+            return;
+        }
+
+        remuxProcess.exec({
+            "command": RecorderUtils.buildRemuxCommand(
+                currentRemuxJob.sourcePath,
+                currentRemuxJob.outputPath
+            )
+        });
+    }
+
+    function failCurrentRemux(detail) {
+        if (!currentRemuxJob) {
+            return;
+        }
+        Logger.e("ScreenRecorder", "MP4 remux failed for " + currentRemuxJob.sourcePath + ": " + detail);
+        ToastService.showError(
+            pluginApi?.tr("messages.post-process-failed"),
+            pluginApi?.tr("messages.post-process-failed-desc", { "path": currentRemuxJob.sourcePath })
+        );
+        currentRemuxJob = null;
+        currentRemuxExitCode = -1;
+        remuxNextTimer.restart();
+    }
+
+    function finishCurrentRemux() {
+        if (!currentRemuxJob) {
+            return;
+        }
+        const finishedJob = currentRemuxJob;
+        currentRemuxJob = null;
+        currentRemuxExitCode = -1;
+        notifySaved(finishedJob.outputPath, finishedJob.replay);
+        remuxNextTimer.restart();
+    }
+
+    Process {
+        id: remuxProcess
+        stdout: StdioCollector {}
+        stderr: StdioCollector {}
+        onExited: function (exitCode) {
+            if (!currentRemuxJob) {
+                return;
+            }
+            currentRemuxExitCode = exitCode;
+            if (exitCode !== 0) {
+                failCurrentRemux(truncateForToast(String(remuxProcess.stderr.text || "").trim()));
+                return;
+            }
+            remuxValidationProcess.exec({
+                "command": RecorderUtils.buildValidationCommand(currentRemuxJob.outputPath)
+            });
+        }
+    }
+
+    Process {
+        id: remuxValidationProcess
+        stdout: StdioCollector {}
+        stderr: StdioCollector {}
+        onExited: function (exitCode) {
+            if (!currentRemuxJob) {
+                return;
+            }
+            if (!RecorderUtils.shouldRemoveRemuxSource(currentRemuxExitCode, exitCode, remuxValidationProcess.stdout.text)) {
+                const detail = String(remuxValidationProcess.stderr.text || "").trim()
+                    || pluginApi?.tr("messages.post-process-validation-failed");
+                failCurrentRemux(detail);
+                return;
+            }
+
+            // Only validation success reaches this deletion. All failure paths
+            // leave the original MKV and any partial MP4 untouched.
+            remuxCleanupProcess.exec({
+                "command": ["rm", "--", currentRemuxJob.sourcePath]
+            });
+        }
+    }
+
+    Process {
+        id: remuxCleanupProcess
+        stderr: StdioCollector {}
+        onExited: function (exitCode) {
+            if (exitCode !== 0) {
+                Logger.w("ScreenRecorder", "MP4 validated but the MKV could not be removed: " + String(remuxCleanupProcess.stderr.text || "").trim());
+            }
+            finishCurrentRemux();
+        }
+    }
+
+    Timer {
+        id: remuxNextTimer
+        interval: 0
+        repeat: false
+        onTriggered: startNextRemux()
     }
 
     Timer {
@@ -511,7 +912,9 @@ Item {
         running: false
         repeat: false
         onTriggered: {
-            Quickshell.execDetached(["sh", "-c", "pkill -9 -f '^(/nix/store/.*-gpu-screen-recorder|gpu-screen-recorder)' 2>/dev/null || pkill -9 -f '^com.dec05eba.gpu_screen_recorder' 2>/dev/null || true"]);
+            if (recorderProcess.running) {
+                recorderProcess.signal(9);
+            }
         }
     }
 
@@ -522,10 +925,32 @@ Item {
     }
 
     function startReplay() {
-        if (!isAvailable) return;
+        if (!backendCheckFinished) {
+            ToastService.showNotice(pluginApi?.tr("messages.detecting-backends"));
+            return;
+        }
+        if (!isAvailable) {
+            ToastService.showError(pluginApi?.tr("messages.not-installed"), pluginApi?.tr("messages.not-installed-desc"));
+            return;
+        }
         if (isReplaying || isReplayPending) return;
         if (!replayEnabled) return;
 
+        if (backendStatus(backend, videoCodec) === "detecting") {
+            ToastService.showNotice(pluginApi?.tr("messages.detecting-backends"));
+            return;
+        }
+
+        const selection = resolveBackendAndCodec(videoCodec);
+        if (!selection.backend) return;
+        if (postProcessing === "remux-mp4" && (!ffmpegAvailable || !ffprobeAvailable)) {
+            ToastService.showError(pluginApi?.tr("messages.post-process-tools-missing"), pluginApi?.tr("messages.post-process-tools-missing-desc"));
+            return;
+        }
+
+        activeReplayBackend = selection.backend;
+        activeReplayCodec = selection.codec;
+        activeReplayNeedsRemux = postProcessing === "remux-mp4";
         isReplayPending = true;
 
         replayPortalCheckProcess.exec({
@@ -558,35 +983,29 @@ Item {
 
         var actualDuration = (replayDuration === "custom") ? customReplayDuration : replayDuration;
         var actualFrameRate = (frameRate === "custom") ? customFrameRate : frameRate;
-        var resolutionFlag = buildResolutionFlag();
-
-        const audioFlags = (() => {
-                if (audioSource === "none") {
-                    return "";
-                }
-                if (audioSource === "both") {
-                    return `-ac ${audioCodec} -a "default_output|default_input"`;
-                }
-                return `-ac ${audioCodec} -a ${audioSource}`;
-            })();
-
-        var restoreFlag = restorePortalSession ? "-restore-portal-session yes" : "";
-        var flags = `-w ${source} -c ${container} -f ${actualFrameRate} -k ${videoCodec} ${audioFlags} -q ${quality} -cursor ${showCursor ? "yes" : "no"} -cr ${colorRange} ${resolutionFlag} -r ${actualDuration} -replay-storage ${replayStorage} ${restoreFlag} -o "${videoDir}"`;
-        var primePrefix = primeRun ? "prime-run " : "";
-        var command = `
-    _gpuscreenrecorder_flatpak_installed() {
-    flatpak list --app | grep -q "com.dec05eba.gpu_screen_recorder"
-    }
-    if command -v gpu-screen-recorder >/dev/null 2>&1; then
-    ${primePrefix}gpu-screen-recorder ${flags}
-    elif command -v flatpak >/dev/null 2>&1 && _gpuscreenrecorder_flatpak_installed; then
-    ${primePrefix}flatpak run --command=gpu-screen-recorder --file-forwarding com.dec05eba.gpu_screen_recorder ${flags}
-    else
-    echo "GPU_SCREEN_RECORDER_NOT_INSTALLED"
-    fi`;
+        var command = RecorderUtils.buildRecorderCommand({
+            "backend": activeReplayBackend,
+            "primeRun": primeRun,
+            "source": source,
+            "container": container,
+            "postProcessing": activeReplayNeedsRemux ? "remux-mp4" : "none",
+            "frameRate": actualFrameRate,
+            "frameRateMode": frameRateMode,
+            "videoCodec": activeReplayCodec,
+            "audioCodec": audioCodec,
+            "audioSource": audioSource,
+            "quality": quality,
+            "showCursor": showCursor,
+            "colorRange": colorRange,
+            "resolution": effectiveResolution(activeReplayCodec),
+            "restorePortalSession": restorePortalSession,
+            "replayDuration": actualDuration,
+            "replayStorage": replayStorage,
+            "output": videoDir
+        });
 
         replayProcess.exec({
-            "command": ["sh", "-c", command]
+            "command": command
         });
 
         replayPendingTimer.running = true;
@@ -595,8 +1014,14 @@ Item {
     function stopReplay() {
         if (!isReplaying && !isReplayPending) return;
 
-        // Send SIGINT to stop the replay daemon
-        Quickshell.execDetached(["sh", "-c", "pkill -SIGINT -f '^(/nix/store/.*-gpu-screen-recorder|gpu-screen-recorder).*-r ' || pkill -SIGINT -f '^com.dec05eba.gpu_screen_recorder.*-r '"]);
+        // Send SIGINT only to the process owned by this plugin instance.
+        if (replayProcess.running) {
+            replayProcess.signal(2);
+        } else {
+            activeReplayBackend = "";
+            activeReplayCodec = "";
+            activeReplayNeedsRemux = false;
+        }
 
         isReplaying = false;
         isReplayPending = false;
@@ -612,8 +1037,8 @@ Item {
     function saveReplay() {
         if (!isReplaying) return;
 
-        // Send SIGUSR1 to save the replay buffer
-        Quickshell.execDetached(["sh", "-c", "pkill -SIGUSR1 -f '^(/nix/store/.*-gpu-screen-recorder|gpu-screen-recorder).*-r ' || pkill -SIGUSR1 -f '^com.dec05eba.gpu_screen_recorder.*-r '"]);
+        // Send SIGUSR1 only to the process owned by this plugin instance.
+        replayProcess.signal(10);
     }
 
     // Replay Process
@@ -624,16 +1049,7 @@ Item {
                 // gpu-screen-recorder outputs the saved file path to stdout on each SIGUSR1 save
                 var savedPath = String(data).trim();
                 if (savedPath && savedPath.length > 0 && !savedPath.startsWith("GPU_SCREEN_RECORDER")) {
-                    ToastService.showNotice(
-                        pluginApi.tr("messages.replay-saved"),
-                        savedPath, "video", 3000,
-                        pluginApi.tr("messages.open-file"),
-                        () => openFile(savedPath)
-                    );
-
-                    if (copyToClipboard) {
-                        copyFileToClipboard(savedPath);
-                    }
+                    handleSuccessfulOutput(savedPath, activeReplayNeedsRemux, true);
                 }
             }
         }
@@ -648,8 +1064,7 @@ Item {
                 replayPendingTimer.running = false;
 
                 if (exitCode !== 0 && filteredError.length > 0 && !wasCancelled) {
-                    ToastService.showError(pluginApi.tr("messages.replay-failed"), truncateForToast(filteredError));
-                    Logger.e("ScreenRecorder", "Replay: " + filteredError);
+                    showRecorderFailure("messages.replay-failed", filteredError, activeReplayCodec);
                 }
             } else if (isReplaying) {
                 isReplaying = false;
@@ -657,11 +1072,13 @@ Item {
 
                 if (exitCode !== 0 && !wasCancelled) {
                     if (filteredError.length > 0) {
-                        ToastService.showError(pluginApi.tr("messages.replay-failed"), truncateForToast(filteredError));
-                        Logger.e("ScreenRecorder", "Replay: " + filteredError);
+                        showRecorderFailure("messages.replay-failed", filteredError, activeReplayCodec);
                     }
                 }
             }
+            activeReplayBackend = "";
+            activeReplayCodec = "";
+            activeReplayNeedsRemux = false;
         }
     }
 
@@ -682,10 +1099,13 @@ Item {
     Process {
         id: replayPortalCheckProcess
         onExited: function(exitCode, exitStatus) {
-            if (exitCode === 0) {
+            if (exitCode === 0 && isReplayPending) {
                 launchReplay();
-            } else {
+            } else if (isReplayPending) {
                 isReplayPending = false;
+                activeReplayBackend = "";
+                activeReplayCodec = "";
+                activeReplayNeedsRemux = false;
                 ToastService.showError(pluginApi.tr("messages.no-portals"), pluginApi.tr("messages.no-portals-desc"));
             }
         }
@@ -697,10 +1117,16 @@ Item {
         stdout: StdioCollector {}
         stderr: StdioCollector {}
         onExited: function(exitCode, exitStatus) {
+            if (!isReplayPending) {
+                return;
+            }
             const output = String(replayMonitorDetectProcess.stdout.text || "").trim();
 
             if (exitCode !== 0 || output === "MONITOR_NOT_FOUND" || !output) {
                 isReplayPending = false;
+                activeReplayBackend = "";
+                activeReplayCodec = "";
+                activeReplayNeedsRemux = false;
                 ToastService.showError(pluginApi.tr("messages.replay-failed"), pluginApi.tr("messages.monitor-not-found"));
                 return;
             }
@@ -750,7 +1176,9 @@ Item {
         running: false
         repeat: false
         onTriggered: {
-            Quickshell.execDetached(["sh", "-c", "pkill -9 -f '^(/nix/store/.*-gpu-screen-recorder|gpu-screen-recorder).*-r ' 2>/dev/null || pkill -9 -f '^com.dec05eba.gpu_screen_recorder.*-r ' 2>/dev/null || true"]);
+            if (replayProcess.running) {
+                replayProcess.signal(9);
+            }
         }
     }
 
